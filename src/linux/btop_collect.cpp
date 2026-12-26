@@ -223,20 +223,14 @@ namespace Gpu {
 			unsigned int gpuInstanceId;
 			unsigned int computeInstanceId;
 		};
-		struct nvmlProcessInfo_t {
-			unsigned int pid;
-			unsigned long long usedGpuMemory;
-			unsigned int gpuInstanceId;
-			unsigned int computeInstanceId;
-			unsigned long long usedGpuCcProtectedMemory;
-		};
+		//? The _v3 running-process queries take nvmlProcessInfo_t, which nvml.h defines as the v2 layout
 		struct nvmlProcessUtilizationSample_t {
 			unsigned int pid;
+			unsigned long long timeStamp;
 			unsigned int smUtil;
 			unsigned int memUtil;
 			unsigned int encUtil;
 			unsigned int decUtil;
-			unsigned long long timeStamp;
 		};
 
 		//? Function pointers
@@ -262,10 +256,10 @@ namespace Gpu {
 		nvmlReturn_t (*nvmlDeviceGetProcessUtilization)(nvmlDevice_t, nvmlProcessUtilizationSample_t*, unsigned int*, unsigned long long);
 		nvmlReturn_t (*nvmlDeviceGetGraphicsRunningProcesses_v1)(nvmlDevice_t, unsigned int*, nvmlProcessInfo_v1_t*);
 		nvmlReturn_t (*nvmlDeviceGetGraphicsRunningProcesses_v2)(nvmlDevice_t, unsigned int*, nvmlProcessInfo_v2_t*);
-		nvmlReturn_t (*nvmlDeviceGetGraphicsRunningProcesses_v3)(nvmlDevice_t, unsigned int*, nvmlProcessInfo_t*);
+		nvmlReturn_t (*nvmlDeviceGetGraphicsRunningProcesses_v3)(nvmlDevice_t, unsigned int*, nvmlProcessInfo_v2_t*);
 		nvmlReturn_t (*nvmlDeviceGetComputeRunningProcesses_v1)(nvmlDevice_t, unsigned int*, nvmlProcessInfo_v1_t*);
 		nvmlReturn_t (*nvmlDeviceGetComputeRunningProcesses_v2)(nvmlDevice_t, unsigned int*, nvmlProcessInfo_v2_t*);
-		nvmlReturn_t (*nvmlDeviceGetComputeRunningProcesses_v3)(nvmlDevice_t, unsigned int*, nvmlProcessInfo_t*);
+		nvmlReturn_t (*nvmlDeviceGetComputeRunningProcesses_v3)(nvmlDevice_t, unsigned int*, nvmlProcessInfo_v2_t*);
 		nvmlReturn_t (*nvmlDeviceGetPciInfo_v3)(nvmlDevice_t, nvmlPciInfo_t*);
 		nvmlReturn_t (*nvmlDeviceGetPciInfo)(nvmlDevice_t, nvmlPciInfo_t*);
 
@@ -1443,12 +1437,21 @@ namespace Gpu {
 		    LOAD_OPTIONAL(nvmlDeviceGetCurrPcieLinkGeneration);
 		    LOAD_OPTIONAL(nvmlDeviceGetCurrPcieLinkWidth);
 		    LOAD_OPTIONAL(nvmlDeviceGetProcessUtilization);
-		    LOAD_OPTIONAL(nvmlDeviceGetGraphicsRunningProcesses_v1);
-		    LOAD_OPTIONAL(nvmlDeviceGetGraphicsRunningProcesses_v2);
+		    //? Only the newest running-process query the driver exports is needed; v1 has no suffix
 		    LOAD_OPTIONAL(nvmlDeviceGetGraphicsRunningProcesses_v3);
-		    LOAD_OPTIONAL(nvmlDeviceGetComputeRunningProcesses_v1);
-		    LOAD_OPTIONAL(nvmlDeviceGetComputeRunningProcesses_v2);
 		    LOAD_OPTIONAL(nvmlDeviceGetComputeRunningProcesses_v3);
+		    nvmlDeviceGetGraphicsRunningProcesses_v2 = nullptr;
+		    nvmlDeviceGetComputeRunningProcesses_v2 = nullptr;
+		    nvmlDeviceGetGraphicsRunningProcesses_v1 = nullptr;
+		    nvmlDeviceGetComputeRunningProcesses_v1 = nullptr;
+		    if (nvmlDeviceGetGraphicsRunningProcesses_v3 == nullptr)
+		    	LOAD_OPTIONAL(nvmlDeviceGetGraphicsRunningProcesses_v2);
+		    if (nvmlDeviceGetComputeRunningProcesses_v3 == nullptr)
+		    	LOAD_OPTIONAL(nvmlDeviceGetComputeRunningProcesses_v2);
+		    if (nvmlDeviceGetGraphicsRunningProcesses_v3 == nullptr and nvmlDeviceGetGraphicsRunningProcesses_v2 == nullptr)
+		    	nvmlDeviceGetGraphicsRunningProcesses_v1 = (decltype(nvmlDeviceGetGraphicsRunningProcesses_v1))load_nvml_sym("nvmlDeviceGetGraphicsRunningProcesses");
+		    if (nvmlDeviceGetComputeRunningProcesses_v3 == nullptr and nvmlDeviceGetComputeRunningProcesses_v2 == nullptr)
+		    	nvmlDeviceGetComputeRunningProcesses_v1 = (decltype(nvmlDeviceGetComputeRunningProcesses_v1))load_nvml_sym("nvmlDeviceGetComputeRunningProcesses");
 		    LOAD_OPTIONAL(nvmlDeviceGetPciInfo_v3);
 		    LOAD_OPTIONAL(nvmlDeviceGetPciInfo);
 
@@ -1938,8 +1941,8 @@ namespace Gpu {
 				std::unordered_map<unsigned int, unsigned int> util_by_pid;
 
 				if (process_memory_functions_available) {
-					append_process_memory<nvmlProcessInfo_t>(devices[i], nvmlDeviceGetGraphicsRunningProcesses_v3, mem_by_pid);
-					append_process_memory<nvmlProcessInfo_t>(devices[i], nvmlDeviceGetComputeRunningProcesses_v3, mem_by_pid);
+					append_process_memory<nvmlProcessInfo_v2_t>(devices[i], nvmlDeviceGetGraphicsRunningProcesses_v3, mem_by_pid);
+					append_process_memory<nvmlProcessInfo_v2_t>(devices[i], nvmlDeviceGetComputeRunningProcesses_v3, mem_by_pid);
 					append_process_memory<nvmlProcessInfo_v2_t>(devices[i], nvmlDeviceGetGraphicsRunningProcesses_v2, mem_by_pid);
 					append_process_memory<nvmlProcessInfo_v2_t>(devices[i], nvmlDeviceGetComputeRunningProcesses_v2, mem_by_pid);
 					append_process_memory<nvmlProcessInfo_v1_t>(devices[i], nvmlDeviceGetGraphicsRunningProcesses_v1, mem_by_pid);
@@ -1957,15 +1960,17 @@ namespace Gpu {
 					}
 					if (result == NVML_SUCCESS and sample_count > 0) {
 						got_samples = true;
+						//? NVML returns every sample newer than the last timestamp, so keep the newest per process
+						std::unordered_map<unsigned int, unsigned long long> newest_by_pid;
 						for (unsigned int n = 0; n < sample_count; ++n) {
 							const auto& sample = samples[n];
 							process_last_timestamps[i] = max(process_last_timestamps[i], sample.timeStamp);
 							if (sample.pid == 0 or sample.pid == 0xFFFFFFFFu) continue;
-							auto& util = util_by_pid[sample.pid];
-							util = max(util, sample.smUtil);
-							const auto key = (static_cast<uint64_t>(i) << 32) | sample.pid;
-							auto& cached = process_util_cache[key];
-							cached = max(cached, sample.smUtil);
+							auto [it, inserted] = newest_by_pid.try_emplace(sample.pid, sample.timeStamp);
+							if (not inserted and sample.timeStamp < it->second) continue;
+							it->second = sample.timeStamp;
+							util_by_pid[sample.pid] = min(sample.smUtil, 100u);
+							process_util_cache[(static_cast<uint64_t>(i) << 32) | sample.pid] = util_by_pid[sample.pid];
 						}
 					}
 				}
@@ -1999,6 +2004,11 @@ namespace Gpu {
 					info.user = proc_user(pid);
 					Gpu::proc_info.push_back(std::move(info));
 				}
+
+				//? Forget processes that no longer use this GPU
+				std::erase_if(process_util_cache, [i, &pids](const auto& entry) {
+					return (entry.first >> 32) == i and not pids.contains(static_cast<unsigned int>(entry.first));
+				});
 			}
 
 			std::stable_sort(Gpu::proc_info.begin(), Gpu::proc_info.end(), [](const auto& a, const auto& b) {

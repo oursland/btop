@@ -1549,7 +1549,10 @@ namespace Mem {
 				row++;
 
 				const bool show_user = disks_width >= 40;
-				const int name_w = max(4, disks_width - (show_user ? 29 : 20));
+				//? Linux PIDs reach 7 digits, so size the column to the longest one shown
+				size_t pid_w = 6;
+				for (const auto& proc : Gpu::proc_info) pid_w = max(pid_w, to_string(proc.pid).size());
+				const int name_w = max(4, disks_width - (show_user ? 29 : 20) - static_cast<int>(pid_w - 6));
 				for (size_t d = 0; d < Gpu::proc_devices.size() and row <= height - 3; ++d) {
 					const auto& dev = Gpu::proc_devices[d];
 					string header = dev.name;
@@ -1565,7 +1568,7 @@ namespace Mem {
 					if (++row > height - 3) break;
 
 					out += Mv::to(y+1+row, x+1+cx) + Theme::c("inactive_fg")
-						+ rjust("PID", 6) + ' ';
+						+ rjust("PID", pid_w) + ' ';
 					if (show_user) out += ljust("USER", 8) + ' ';
 					out += ljust("NAME", name_w) + ' ' + rjust("GPU%", 5) + ' ' + rjust("MEM", 6);
 					if (++row > height - 3) break;
@@ -1579,7 +1582,7 @@ namespace Mem {
 						const string name = uresize(proc.name, name_w);
 						const string mem = floating_humanizer(proc.mem_used, true);
 						out += Mv::to(y+1+row, x+1+cx) + Theme::c("main_fg")
-							+ rjust(to_string(proc.pid), 6) + ' ';
+							+ rjust(to_string(proc.pid), pid_w) + ' ';
 						if (show_user) out += Theme::c("inactive_fg") + ljust(user, 8) + ' ';
 						out += Theme::c("main_fg") + ljust(name, name_w) + ' '
 							+ Theme::g("cpu").at(clamp(proc.gpu_utilization, 0u, 100u))
