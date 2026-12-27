@@ -1309,6 +1309,13 @@ namespace Mem {
 				if (height - 2 - gpu_proc_rows < 4) gpu_proc_rows = 0;
 			}
 		}
+		//? The panel is bottom aligned, so its title moves when the process count changes.
+		//? Redraw the whole box then, or the previous title is left behind as a second, empty panel.
+		static int last_gpu_proc_rows = 0;
+		if (gpu_proc_rows != last_gpu_proc_rows) {
+			last_gpu_proc_rows = gpu_proc_rows;
+			redraw = true;
+		}
 #endif
 
 		//* Redraw elements not needed to be updated every cycle
@@ -1543,7 +1550,7 @@ namespace Mem {
 			if (gpu_proc_rows > 0) {
 				int row = height - 2 - gpu_proc_rows;
 				//? Panel title separator
-				out += Mv::to(y+1+row, x+1+cx) + Theme::c("div_line") + Symbols::div_left + Symbols::h_line
+				out += Mv::to(y+1+row, x+cx) + Theme::c("div_line") + Symbols::div_left + Symbols::h_line
 					+ Theme::c("title") + Fx::b + "GPU" + Fx::ub + Theme::c("div_line")
 					+ Symbols::h_line * max(0, disks_width - 4) + Symbols::div_right;
 				row++;
